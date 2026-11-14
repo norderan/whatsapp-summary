@@ -104,5 +104,23 @@ class OpenRouter(private val apiKey: String, val model: String = DEFAULT_MODEL) 
 
     companion object {
         const val DEFAULT_MODEL = "google/gemini-3.8-flash"
+
+        /** Models shown at the top of the picker. */
+        val RECOMMENDED = listOf(
+            "google/gemini-3.8-flash",
+            "anthropic/claude-haiku-5.5",
+            "anthropic/claude-sonnet-5.5",
+            "openai/gpt-5.6-luna",
+            "deepseek/deepseek-v4.1-flash",
+        )
+
+        /** Last step of "Sign in with OpenRouter" (OAuth PKCE): trade the code for a user API key. */
+        fun exchangeOAuthCode(code: String, verifier: String): String {
+            val body = buildJsonObject {
+                put("code", code); put("code_verifier", verifier); put("code_challenge_method", "S256")
+            }
+            val res = OpenRouter("").request("POST", "auth/keys", body.toString(), auth = false)
+            return res["key"]?.jsonPrimitive?.contentOrNull ?: throw ApiException(0, "OpenRouter sign-in returned no key")
+        }
     }
 }

@@ -4,8 +4,9 @@
 2. [x] Decrypt the real backup on the server — done, output identical to wa-crypt-tools (sha256)
 3. [x] Read groups and new messages from msgstore.db; senders: LID -> jid_map -> phone -> contacts (display_name is often a masked number)
 4. [x] Jobs + summaries via OpenRouter (default google/gemini-3.8-flash): one summary per job, a section per chat, "For you" section for mentions/replies to Me (not @everyone), custom instructions, cost estimate + actual cost. First real run: 4 groups, 83 msgs, $0.009, 10 s
-5. [ ] Android app: setup (folder, keys), group picker, daily job, notification, history
-6. [ ] Self-update from the server over Tailscale
+5. [x] Android app built (v0.2): settings, jobs, chat picker, run + cost, results, history, schedule, notifications — **not yet tested on the phone**
+6. [x] Self-update from the server over Tailscale (port 8445)
+7. [ ] First install on the Pixel; verify folder picker can open Android/media/com.whatsapp, OpenRouter sign-in, schedule
 
 ## Decisions (2026-11-14)
 - Jobs: chats (groups and private), range (since last run / last N hours), optional schedule (time + weekdays),
