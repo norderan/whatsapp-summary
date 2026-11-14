@@ -1,7 +1,7 @@
 # WhatsApp Summary
 
 A personal Android app (Pixel 8a, installed directly, not from the Play Store) that summarizes new messages
-in chosen WhatsApp groups every day with Gemini.
+in chosen WhatsApp groups every day with an LLM through OpenRouter (default model: Gemini Flash).
 
 ## How it works
 
@@ -10,12 +10,12 @@ in chosen WhatsApp groups every day with Gemini.
 - The backup uses the **64-digit key** option of end-to-end encrypted backups, so the user holds the key.
   (Password-protected backups can't be used: the real key stays on Meta's servers.)
 - The app reads the backup folder through Android's folder picker, decrypts the newest backup on the phone,
-  pulls messages from the chosen groups since the last run, and asks Gemini for a summary.
+  pulls messages from the chosen groups since the last run, and asks the LLM (via OpenRouter) for a summary.
 - Nothing talks to WhatsApp's servers, so there is no ban risk.
 
 ## Layout
 
-- `core/` — plain Kotlin shared by the app and the CLI: backup decryption (`Crypt15.kt`), Gemini client (`Gemini.kt`).
+- `core/` — plain Kotlin shared by the app and the CLI: backup decryption (`Crypt15.kt`), OpenRouter client (`OpenRouter.kt`).
 - `cli/` — server-side test tool that runs `core` against the real backup.
 - `app/` — the Android app.
 
@@ -24,7 +24,7 @@ in chosen WhatsApp groups every day with Gemini.
 - Toolchain (no root): JDK 17 in `~/.local/android/jdk`, Android SDK in `~/.local/android/sdk`.
   Build with `JAVA_HOME=~/.local/android/jdk ./gradlew ...`.
 - Backups arrive by Syncthing (folder `whatsapp_databases`, **receive-only**) in `~/whatsapp-backup`.
-- Keys (never in git): `~/.config/wa-summary/key` (64-digit WhatsApp key), `~/.config/wa-summary/gemini_key`. Both `chmod 600`.
+- Keys (never in git): `~/.config/wa-summary/key` (64-digit WhatsApp key), `~/.config/wa-summary/openrouter_key`. Both `chmod 600`.
 - Decrypted database (never in git): `~/.cache/wa-summary/msgstore.db`.
 
 ## CLI
