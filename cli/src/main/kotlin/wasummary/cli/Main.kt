@@ -5,7 +5,10 @@ import wasummary.OpenRouter
 import wasummary.MsgStore
 import wasummary.Row
 import wasummary.SqlDb
-import wasummary.Summarizer
+import wasummary.Job
+import wasummary.JobChat
+import wasummary.JobRunner
+import wasummary.Range
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -25,37 +28,47 @@ fun main(args: Array<String>) {
     when (a.firstOrNull()) {
         "decrypt" -> decrypt()
         "sql" -> sql(a.drop(1).joinToString(" "))
-        "groups" -> store { s -> s.groups().take(40).forEach { println("${it.chatId}\t${it.name}") } }
-        "show" -> store { s -> println(Summarizer(llm()).transcript(s.messagesSince(a[1].toLong(), since(a)), zone)) }
-        "summarize" -> store { s ->
-            val msgs = s.messagesSince(a[1].toLong(), since(a))
-            val group = s.groups().first { it.chatId == a[1].toLong() }.name
-            val lang = a.getOrNull(3) ?: "the main language of the chat"
+        "chats" -> store { s -> s.chats().take(60).forEach { println("${it.id}\t${if (it.isGroup) "group" else "chat "}\t${it.name}") } }
+        "mentions" -> store { s -> println("mentions of me: ${s.mentionsOfMeCount()}") }
+        "show" -> store { s -> println(JobRunner(s, zone).plan(job(s, a)).transcript) }
+        "run" -> store { s ->
+            val llm = llm(a.getOrNull(4)?.ifBlank { null })
+            val runner = JobRunner(s, zone)
+            val plan = runner.plan(job(s, a))
+            val info = llm.listModels().firstOrNull { it.id == llm.model }
+            println("== ${plan.messageCount} messages (${plan.toMeCount} to me), ~${plan.estInputTokens} tokens in" +
+                (info?.let { ", est. cost $" + "%.4f".format(plan.estCost(it)) } ?: ""))
             val t = System.currentTimeMillis()
-            val r = Summarizer(llm(a.getOrNull(4)), lang).summarize(group, msgs, zone)
-            println("== ${r.group} — ${r.messageCount} messages (${System.currentTimeMillis() - t} ms)\n${r.summary}")
+            val r = runner.run(plan, llm)
+            println("== ${r.model}: ${r.inputTokens} in / ${r.outputTokens} out, cost $${r.costUsd}, ${System.currentTimeMillis() - t} ms")
+            println(r.error ?: r.summary)
         }
-        "models" -> llm().listModels().sorted().forEach(::println)
+        "models" -> llm().listModels().sortedBy { it.id }.forEach { println("${it.id}\t${it.inputPrice * 1e6}\t${it.outputPrice * 1e6}") }
+        "credits" -> println(llm().credits())
         "ping" -> a.drop(1).forEach { m ->
             val t = System.currentTimeMillis()
-            val r = runCatching { llm(m).generate("Answer in one word.", "Say hi") }
+            val r = runCatching { llm(m).generate("Answer in one word.", "Say hi").text }
             println("$m\t${System.currentTimeMillis() - t} ms\t${r.getOrElse { "ERROR " + it.message }}")
         }
         else -> {
             System.err.println(
-                """usage: cli decrypt
+                """usage: cli decrypt | chats | mentions | models | credits | ping <model...>
                   |       cli sql <query>
-                  |       cli groups
-                  |       cli show <chatId> [hours=24]
-                  |       cli summarize <chatId> [hours=24] [language] [model]
-                  |       cli models""".trimMargin()
+                  |       cli show <chatId,chatId,...> [hours=24]
+                  |       cli run  <chatId,chatId,...> [hours=24] [instructions] [model]
+                  |  (set WA_ME=<your number> to mark mentions of you)""".trimMargin()
             )
             exitProcess(2)
         }
     }
 }
 
-private fun since(a: List<String>) = System.currentTimeMillis() - (a.getOrNull(2)?.toLong() ?: 24) * 3_600_000
+private fun job(s: MsgStore, a: List<String>): Job {
+    val names = s.chats().associateBy { it.id }
+    val ids = a[1].split(",").map { it.trim().toLong() }
+    return Job("cli", "CLI test", ids.map { JobChat(it, names[it]?.name ?: "chat $it") },
+        Range.LastHours(a.getOrNull(2)?.toInt() ?: 24), instructions = a.getOrNull(3).orEmpty())
+}
 
 private fun llm(model: String? = null) =
     OpenRouter(File(config, "openrouter_key").readText().trim(), model ?: OpenRouter.DEFAULT_MODEL)
@@ -70,7 +83,7 @@ private fun decrypt() {
 
 private fun connect(): Connection = DriverManager.getConnection("jdbc:sqlite:file:${plainDb.path}?mode=ro")
 
-private fun store(block: (MsgStore) -> Unit) = connect().use { block(MsgStore(JdbcDb(it))) }
+private fun store(block: (MsgStore) -> Unit) = connect().use { block(MsgStore(JdbcDb(it), myNumber = System.getenv("WA_ME"))) }
 
 private class JdbcDb(private val c: Connection) : SqlDb {
     override fun <T> query(sql: String, args: List<Any>, row: (Row) -> T): List<T> =

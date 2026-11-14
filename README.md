@@ -24,7 +24,7 @@ in chosen WhatsApp groups every day with an LLM through OpenRouter (default mode
 - Toolchain (no root): JDK 17 in `~/.local/android/jdk`, Android SDK in `~/.local/android/sdk`.
   Build with `JAVA_HOME=~/.local/android/jdk ./gradlew ...`.
 - Backups arrive by Syncthing (folder `whatsapp_databases`, **receive-only**) in `~/whatsapp-backup`.
-- Keys (never in git): `~/.config/wa-summary/key` (64-digit WhatsApp key), `~/.config/wa-summary/openrouter_key`. Both `chmod 600`.
+- Keys (never in git): `~/.config/wa-summary/key` (64-digit WhatsApp key), `~/.config/wa-summary/openrouter_key` (OpenRouter). Both `chmod 600`.
 - Decrypted database (never in git): `~/.cache/wa-summary/msgstore.db`.
 
 ## CLI
@@ -33,6 +33,8 @@ in chosen WhatsApp groups every day with an LLM through OpenRouter (default mode
 ./gradlew -q :cli:installDist
 cli/build/install/cli/bin/cli decrypt          # newest backup -> ~/.cache/wa-summary/msgstore.db
 cli/build/install/cli/bin/cli sql "select ..." # query the decrypted database
+cli/build/install/cli/bin/cli chats             # chat ids and names
+cli/build/install/cli/bin/cli run 8162,8166 72  # summarize chats over the last 72 h (WA_ME=<number> marks mentions)
 ```
 
 ## Repo

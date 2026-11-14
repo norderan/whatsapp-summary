@@ -22,7 +22,15 @@ class OpenRouter(private val apiKey: String, val model: String = DEFAULT_MODEL) 
 
     class ApiException(val status: Int, msg: String) : IOException(msg)
 
-    fun generate(system: String, user: String, temperature: Double = 0.3): String {
+    data class Completion(val text: String, val model: String, val inputTokens: Long, val outputTokens: Long, val costUsd: Double?)
+
+    data class ModelInfo(
+        val id: String, val name: String,
+        val inputPrice: Double, val outputPrice: Double,   // USD per token
+        val contextLength: Long,
+    )
+
+    fun generate(system: String, user: String, temperature: Double = 0.3): Completion {
         val body = buildJsonObject {
             put("model", model)
             putJsonArray("messages") {
@@ -31,6 +39,7 @@ class OpenRouter(private val apiKey: String, val model: String = DEFAULT_MODEL) 
             }
             put("temperature", temperature)
             putJsonObject("provider") { put("data_collection", "deny") }
+            putJsonObject("usage") { put("include", true) }
         }
         val res = request("POST", "chat/completions", body.toString())
         res["error"]?.jsonObject?.let { err ->
@@ -38,19 +47,44 @@ class OpenRouter(private val apiKey: String, val model: String = DEFAULT_MODEL) 
         }
         val choice = res["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: throw ApiException(0, "OpenRouter returned no answer")
-        return choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val text = choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val usage = res["usage"]?.jsonObject
+        fun num(k: String) = usage?.get(k)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+        return Completion(
+            text,
+            res["model"]?.jsonPrimitive?.contentOrNull ?: model,
+            num("prompt_tokens")?.toLong() ?: 0, num("completion_tokens")?.toLong() ?: 0, num("cost"),
+        )
     }
 
-    /** Model ids like "google/gemini-3.5-flash". */
-    fun listModels(): List<String> =
-        request("GET", "models", null)["data"]?.jsonArray.orEmpty().map { it.jsonObject["id"]!!.jsonPrimitive.content }
+    /** Text models with prices. The endpoint is public, so this works before a key is set. */
+    fun listModels(): List<ModelInfo> =
+        request("GET", "models", null, auth = false)["data"]?.jsonArray.orEmpty().mapNotNull { e ->
+            val o = e.jsonObject
+            val p = o["pricing"]?.jsonObject
+            val modality = o["architecture"]?.jsonObject?.get("output_modalities")?.jsonArray?.map { it.jsonPrimitive.content }
+            if (modality != null && "text" !in modality) return@mapNotNull null
+            ModelInfo(
+                o["id"]!!.jsonPrimitive.content,
+                o["name"]?.jsonPrimitive?.contentOrNull ?: o["id"]!!.jsonPrimitive.content,
+                p?.get("prompt")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 0.0,
+                p?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 0.0,
+                o["context_length"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0,
+            )
+        }.filter { it.inputPrice >= 0 }
 
-    private fun request(method: String, path: String, body: String?): JsonObject {
+    /** Remaining credit in USD (null if the key has no limit info). */
+    fun credits(): Double? = runCatching {
+        val d = request("GET", "credits", null)["data"]!!.jsonObject
+        d["total_credits"]!!.jsonPrimitive.content.toDouble() - d["total_usage"]!!.jsonPrimitive.content.toDouble()
+    }.getOrNull()
+
+    private fun request(method: String, path: String, body: String?, auth: Boolean = true): JsonObject {
         val conn = URI("https://openrouter.ai/api/v1/$path").toURL().openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 30_000
         conn.readTimeout = 180_000
-        conn.setRequestProperty("Authorization", "Bearer $apiKey")
+        if (auth) conn.setRequestProperty("Authorization", "Bearer $apiKey")
         conn.setRequestProperty("X-Title", "WhatsApp Summary")
         if (body != null) {
             conn.doOutput = true
@@ -69,6 +103,6 @@ class OpenRouter(private val apiKey: String, val model: String = DEFAULT_MODEL) 
     }
 
     companion object {
-        const val DEFAULT_MODEL = "google/gemini-3.5-flash"
+        const val DEFAULT_MODEL = "google/gemini-3.8-flash"
     }
 }
