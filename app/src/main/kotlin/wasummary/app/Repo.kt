@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import wasummary.Job
 import wasummary.OpenRouter
 import wasummary.RunResult
+import wasummary.UpdateSource
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -84,8 +85,25 @@ class Repo(private val context: Context) {
         set(v) { prefs.edit().putString("model", v).apply(); changed() }
 
     var updateUrl: String
-        get() = prefs.getString("update_url", null) ?: DEFAULT_UPDATE_URL
-        set(v) { prefs.edit().putString("update_url", v.trim()).apply(); changed() }
+        get() {
+            val saved = prefs.getString("update_url", null)?.trim()
+            if (saved.isNullOrBlank() || saved == UpdateSource.LEGACY_TAILSCALE_URL) {
+                return UpdateSource.DEFAULT_UPDATE_URL
+            }
+            return saved
+        }
+        set(v) {
+            val normalized = UpdateSource.normalizeBaseUrl(v)
+            prefs.edit().apply {
+                if (normalized == UpdateSource.DEFAULT_UPDATE_URL) remove("update_url")
+                else putString("update_url", normalized)
+            }.apply()
+            changed()
+        }
+
+    var dismissedUpdateCode: Int
+        get() = prefs.getInt("dismissed_update_code", 0)
+        set(v) { prefs.edit().putInt("dismissed_update_code", v).apply(); changed() }
 
     // ---- jobs ----
     private val _jobs = MutableStateFlow(loadJobs())
@@ -135,12 +153,19 @@ class Repo(private val context: Context) {
         _runs.value = _runs.value.filterNot { it.ranAt == ranAt }
     }
 
+    @Synchronized fun restoreRun(r: RunResult) {
+        File(runsDir, "${r.ranAt}.json").writeText(json.encodeToString(r))
+        val all = (_runs.value.filterNot { it.ranAt == r.ranAt } + r).sortedByDescending { it.ranAt }
+        all.drop(300).forEach { File(runsDir, "${it.ranAt}.json").delete() }
+        _runs.value = all.take(300)
+    }
+
     // ---- model list (cached for the session) ----
     val models = MutableStateFlow<List<OpenRouter.ModelInfo>>(emptyList())
 
     fun modelInfo(id: String) = models.value.firstOrNull { it.id == id }
 
     companion object {
-        const val DEFAULT_UPDATE_URL = "https://captain.tail02c823.ts.net:8445"
+        const val DEFAULT_UPDATE_URL = UpdateSource.DEFAULT_UPDATE_URL
     }
 }

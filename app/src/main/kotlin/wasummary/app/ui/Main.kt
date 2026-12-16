@@ -6,26 +6,42 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -34,19 +50,25 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import wasummary.Job
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+enum class RootTab(val label: String, @DrawableRes val icon: Int) {
+    Digests("Digests", R.drawable.ic_digests),
+    History("History", R.drawable.ic_history),
+    Settings("Settings", R.drawable.ic_settings),
+}
+
 sealed interface Screen {
-    data object Home : Screen
-    data object Settings : Screen
-    data object History : Screen
     data class Edit(val isNew: Boolean, val oneOff: Boolean) : Screen
     data object PickChats : Screen
     data class Run(val job: Job) : Screen
@@ -54,15 +76,74 @@ sealed interface Screen {
     data class Models(val forJob: Boolean) : Screen
 }
 
-/** Simple back stack plus the job being edited (shared by the editor, chat picker and model picker). */
+/** Root tabs plus a drill-down back stack, draft job state, and shared snackbar host. */
 class Nav {
-    val stack = mutableStateListOf<Screen>(Screen.Home)
+    var tab by mutableStateOf(RootTab.Digests)
+    val stack = mutableStateListOf<Screen>()
+    var navDirection by mutableStateOf(0) // +1 push, -1 pop, 0 tab/replace
     var draft by mutableStateOf<Job?>(null)
-    val top get() = stack.last()
-    fun push(s: Screen) { stack += s }
-    fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
-    fun replace(s: Screen) { stack[stack.lastIndex] = s }
-    fun home() { stack.clear(); stack += Screen.Home }
+    var draftOriginal by mutableStateOf<Job?>(null)
+    val snackbar = SnackbarHostState()
+
+    val isRoot get() = stack.isEmpty()
+    val top get() = stack.lastOrNull()
+
+    fun startEdit(job: Job, isNew: Boolean, oneOff: Boolean) {
+        draft = job
+        draftOriginal = job
+        push(Screen.Edit(isNew = isNew, oneOff = oneOff))
+    }
+
+    fun push(s: Screen) {
+        navDirection = 1
+        stack += s
+    }
+
+    fun pop() {
+        if (stack.isNotEmpty()) {
+            navDirection = -1
+            stack.removeAt(stack.lastIndex)
+        }
+    }
+
+    fun replace(s: Screen) {
+        navDirection = 0
+        if (stack.isNotEmpty()) stack[stack.lastIndex] = s else stack += s
+    }
+
+    fun switchTab(t: RootTab) {
+        navDirection = 0
+        stack.clear()
+        tab = t
+    }
+
+    fun home() {
+        navDirection = -1
+        stack.clear()
+        tab = RootTab.Digests
+    }
+
+    fun openResult(ranAt: Long) {
+        navDirection = 1
+        stack.clear()
+        tab = RootTab.History
+        stack += Screen.Result(ranAt)
+    }
+
+    fun parentTitle(): String {
+        if (stack.size <= 1) return tab.label
+        return when (val prev = stack[stack.size - 2]) {
+            is Screen.Edit -> when {
+                prev.oneOff -> "Quick summary"
+                prev.isNew -> "New digest"
+                else -> "Edit digest"
+            }
+            Screen.PickChats -> "Choose chats"
+            is Screen.Run -> prev.job.name.ifBlank { "Quick summary" }
+            is Screen.Result -> "Result"
+            is Screen.Models -> "Choose model"
+        }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,54 +163,148 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         val run = intent?.getLongExtra("run", 0L) ?: 0L
-        if (run != 0L) { nav.home(); nav.push(Screen.Result(run)) }
+        if (run != 0L) nav.openResult(run)
     }
 }
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx), content = content)
+    val base = MaterialTheme.typography
+    val typography = base.copy(
+        bodyLarge = base.bodyLarge.copy(lineHeight = 24.sp),
+        bodyMedium = base.bodyMedium.copy(lineHeight = 21.sp),
+    )
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx),
+        typography = typography,
+        content = content,
+    )
+}
+
+private sealed interface ViewKey {
+    data class Root(val tab: RootTab) : ViewKey
+    data class Detail(val screen: Screen) : ViewKey
 }
 
 @Composable
 fun Root(nav: Nav) {
-    BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
-    when (val s = nav.top) {
-        Screen.Home -> HomeScreen(nav)
-        Screen.Settings -> SettingsScreen(nav)
-        Screen.History -> HistoryScreen(nav)
-        is Screen.Edit -> EditJobScreen(nav, s)
-        Screen.PickChats -> ChatPickerScreen(nav)
-        is Screen.Run -> RunScreen(nav, s.job)
-        is Screen.Result -> ResultScreen(nav, s.ranAt)
-        is Screen.Models -> ModelPickerScreen(nav, s.forJob)
+    BackHandler(enabled = !nav.isRoot || nav.tab != RootTab.Digests) {
+        if (!nav.isRoot) nav.pop() else nav.switchTab(RootTab.Digests)
+    }
+
+    val currentKey: ViewKey = nav.top?.let { ViewKey.Detail(it) } ?: ViewKey.Root(nav.tab)
+    AnimatedContent(
+        targetState = currentKey,
+        transitionSpec = {
+            when {
+                nav.navDirection > 0 -> {
+                    (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(220)) { -it / 5 } + fadeOut(tween(160)))
+                }
+                nav.navDirection < 0 -> {
+                    (slideInHorizontally(tween(240)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(160)))
+                }
+                else -> fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+            }
+        },
+        label = "navigation",
+    ) { key ->
+        when (key) {
+            is ViewKey.Root -> when (key.tab) {
+                RootTab.Digests -> DigestsScreen(nav)
+                RootTab.History -> HistoryScreen(nav)
+                RootTab.Settings -> SettingsScreen(nav)
+            }
+            is ViewKey.Detail -> when (val s = key.screen) {
+                is Screen.Edit -> EditJobScreen(nav, s)
+                Screen.PickChats -> ChatPickerScreen(nav)
+                is Screen.Run -> RunScreen(nav, s.job)
+                is Screen.Result -> ResultScreen(nav, s.ranAt)
+                is Screen.Models -> ModelPickerScreen(nav, s.forJob)
+            }
+        }
     }
 }
-
-// ---------- shared bits ----------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Page(
     title: String,
     nav: Nav,
-    actions: @Composable () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    floatingActionButton: @Composable () -> Unit = {},
     bottom: (@Composable RowScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val showBottomNav = nav.isRoot && bottom == null
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
-                title = { Text(title) },
-                navigationIcon = { if (nav.stack.size > 1) TextButton(onClick = { nav.pop() }) { Text("‹ Back") } },
-                actions = { actions() },
+                title = {
+                    Text(
+                        text = title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                navigationIcon = {
+                    if (!nav.isRoot) {
+                        IconButton(onClick = { onBack?.invoke() ?: nav.pop() }) {
+                            AppIcon(
+                                id = R.drawable.ic_back,
+                                contentDescription = "Back to ${nav.parentTitle()}",
+                            )
+                        }
+                    }
+                },
+                actions = actions,
+                scrollBehavior = scrollBehavior,
             )
         },
-        bottomBar = { bottom?.let { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { it() } } },
+        snackbarHost = { SnackbarHost(nav.snackbar) },
+        floatingActionButton = floatingActionButton,
+        bottomBar = {
+            when {
+                bottom != null -> Surface(tonalElevation = 3.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        content = bottom,
+                    )
+                }
+                showBottomNav -> NavigationBar {
+                    RootTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = nav.tab == tab,
+                            onClick = { if (nav.tab != tab) nav.switchTab(tab) },
+                            icon = { AppIcon(tab.icon, contentDescription = null) },
+                            label = { Text(tab.label) },
+                        )
+                    }
+                }
+            }
+        },
     ) { pad ->
         LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + 24.dp),
+            state = listState,
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = pad.calculateTopPadding() + 8.dp,
+                bottom = pad.calculateBottomPadding() + if (showBottomNav) 88.dp else 24.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
@@ -137,17 +312,12 @@ fun Page(
 }
 
 @Composable
-fun Section(title: String? = null, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            content()
-        }
-    }
-}
+fun Section(title: String? = null, content: @Composable () -> Unit) =
+    SectionCard(title = title) { content() }
 
 @Composable
-fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+fun Hint(text: String) =
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 fun Gap(h: Int = 4) = Spacer(Modifier.height(h.dp))

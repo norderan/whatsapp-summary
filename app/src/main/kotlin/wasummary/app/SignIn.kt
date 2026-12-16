@@ -58,11 +58,120 @@ object SignIn {
                 val line = s.getInputStream().bufferedReader().readLine() ?: return@use
                 val path = line.split(' ').getOrNull(1) ?: return@use
                 val code = Regex("[?&]code=([^&]+)").find(path)?.groupValues?.get(1)?.let { URLDecoder.decode(it, "UTF-8") }
-                val body = if (code != null)
-                    """<html><head><meta name=viewport content="width=device-width"><meta http-equiv=refresh content="0;url=chatdigest://signed-in"></head>
-                       <body style="font-family:sans-serif;padding:24px"><h2>Signed in ✓</h2>
-                       <p><a href="chatdigest://signed-in" style="font-size:20px">Return to Chat Digest</a></p></body></html>"""
-                else "<html><body><h2>Sign-in was cancelled.</h2></body></html>"
+                val body = if (code != null) {
+                    """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="refresh" content="0;url=chatdigest://signed-in">
+  <title>Signed in | Chat Digest</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-block-size: 100dvh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      background: Canvas;
+      color: CanvasText;
+      padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+      box-sizing: border-box;
+    }
+    main {
+      max-inline-size: 28rem;
+      inline-size: 100%;
+    }
+    h1 {
+      font-size: 1.5rem;
+      margin: 0 0 0.5rem;
+      text-wrap: balance;
+    }
+    p {
+      margin: 0 0 1.25rem;
+      text-wrap: pretty;
+    }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: 48px;
+      padding: 0.75rem 1.25rem;
+      border-radius: 999px;
+      background: LinkText;
+      color: Canvas;
+      text-decoration: none;
+      font-weight: 600;
+      border: 2px solid transparent;
+    }
+    a.btn:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 3px;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      a.btn { transition: scale 150ms ease-out; }
+      a.btn:active { scale: 0.97; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1><span aria-hidden="true">✓ </span>Signed in to OpenRouter</h1>
+    <p>You can return to Chat Digest to finish setup.</p>
+    <a class="btn" href="chatdigest://signed-in">Return to Chat Digest</a>
+  </main>
+</body>
+</html>"""
+                } else {
+                    """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sign-in cancelled | Chat Digest</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-block-size: 100dvh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      background: Canvas;
+      color: CanvasText;
+      padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+      box-sizing: border-box;
+    }
+    main { max-inline-size: 28rem; inline-size: 100%; }
+    h1 { font-size: 1.5rem; margin: 0 0 0.5rem; text-wrap: balance; }
+    p { margin: 0 0 1.25rem; text-wrap: pretty; }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: 48px;
+      padding: 0.75rem 1.25rem;
+      border-radius: 999px;
+      border: 2px solid CanvasText;
+      color: CanvasText;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    a.btn:focus-visible { outline: 3px solid CanvasText; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sign-in was cancelled</h1>
+    <p>Return to Chat Digest to try signing in again.</p>
+    <a class="btn" href="chatdigest://signed-in">Return to Chat Digest</a>
+  </main>
+</body>
+</html>"""
+                }
                 val bytes = body.toByteArray()
                 s.getOutputStream().apply {
                     write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())

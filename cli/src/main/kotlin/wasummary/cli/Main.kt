@@ -21,7 +21,7 @@ private val config = File(home, ".config/wa-summary")
 private val backupDir = File(home, "whatsapp-backup")
 private val work = File(home, ".cache/wa-summary").apply { mkdirs() }
 private val plainDb = File(work, "msgstore.db")
-private val zone = ZoneId.of("Asia/Jerusalem")
+private val zone = ZoneId.systemDefault()
 
 fun main(args: Array<String>) {
     val a = args.toList()

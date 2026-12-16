@@ -1,17 +1,38 @@
 package wasummary.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,17 +47,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import wasummary.Job
+import wasummary.Range
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 private sealed interface RunState {
     data object Preparing : RunState
@@ -45,16 +77,42 @@ private sealed interface RunState {
     data class Failed(val message: String) : RunState
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RunScreen(nav: Nav, job: Job) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var activeJob by remember(job) { mutableStateOf(job) }
     var state by remember { mutableStateOf<RunState>(RunState.Preparing) }
     var attempt by remember { mutableStateOf(0) }
+    var confirmLeave by remember { mutableStateOf(false) }
 
-    LaunchedEffect(attempt) {
+    val isRunning = state is RunState.Running
+    fun handleBack() {
+        if (isRunning) confirmLeave = true else nav.pop()
+    }
+    BackHandler(enabled = isRunning) { handleBack() }
+
+    LaunchedEffect(activeJob, attempt) {
         state = RunState.Preparing
-        state = try { RunState.Ready(ctx.app.runner.prepare(job)) } catch (e: Exception) { RunState.Failed(e.message ?: e.toString()) }
+        state = try {
+            RunState.Ready(ctx.app.runner.prepare(activeJob))
+        } catch (e: Exception) {
+            RunState.Failed(e.message ?: e.toString())
+        }
+    }
+
+    // Automatically re-read the backup when returning from WhatsApp.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(activeJob) {
+        var first = true
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (first) {
+                first = false
+            } else if (state is RunState.Ready || state is RunState.Failed) {
+                attempt++
+            }
+        }
     }
 
     fun go(p: Runner.Prepared) {
@@ -69,107 +127,480 @@ fun RunScreen(nav: Nav, job: Job) {
         }
     }
 
-    Page(job.name.ifBlank { "Run once" }, nav, bottom = {
-        when (val s = state) {
-            is RunState.Ready -> if (s.p.plan.messageCount > 0) Button(onClick = { go(s.p) }, Modifier.weight(1f)) {
-                Text("Summarize · ~${money(s.p.estCost)}")
+    Page(
+        title = activeJob.name.ifBlank { "Quick summary" },
+        nav = nav,
+        onBack = ::handleBack,
+        bottom = {
+            when (val s = state) {
+                is RunState.Ready -> if (s.p.plan.messageCount > 0) {
+                    Button(
+                        onClick = { go(s.p) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
+                        Text("Summarize · ~${money(s.p.estCost)}", Modifier.padding(start = 8.dp))
+                    }
+                }
+                is RunState.Failed -> Button(
+                    onClick = { attempt++ },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Try again") }
+                else -> {}
             }
-            is RunState.Failed -> Button(onClick = { attempt++ }, Modifier.weight(1f)) { Text("Try again") }
-            else -> {}
-        }
-    }) {
+        },
+    ) {
         when (val s = state) {
-            RunState.Preparing -> item { Busy("Reading the backup…") }
-            is RunState.Running -> item { Busy("Summarizing ${s.p.plan.messageCount} messages with ${s.p.model}…") }
-            is RunState.Failed -> item {
-                Section("Couldn't run") {
-                    Text(s.message)
-                    TextButton(onClick = { nav.push(Screen.Settings) }) { Text("Open Settings") }
+            RunState.Preparing -> item(key = "preparing") {
+                ProgressStepCard(
+                    step = "Step 1 of 2 · Reading backup",
+                    detail = "Decrypting your local WhatsApp backup and collecting new messages…",
+                )
+            }
+            is RunState.Running -> item(key = "running") {
+                ProgressStepCard(
+                    step = "Step 2 of 2 · Generating summary",
+                    detail = "Summarizing ${s.p.plan.messageCount} messages with ${s.p.model}…",
+                )
+            }
+            is RunState.Failed -> item(key = "failed") {
+                SectionCard(title = "Couldn't prepare summary", icon = R.drawable.ic_error) {
+                    InlineError(s.message)
+                    OutlinedButton(
+                        onClick = { nav.switchTab(RootTab.Settings) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Open Settings") }
                 }
             }
             is RunState.Ready -> {
                 val plan = s.p.plan
-                item {
-                    Section(if (plan.messageCount == 0) "No new messages" else "${plan.messageCount} new messages") {
-                        Hint("From ${whenText(plan.sinceMs)} to the backup of ${whenText(s.p.backup.modified)}")
-                        if (plan.toMeCount > 0) Text("${plan.toMeCount} mention or reply to you", fontWeight = FontWeight.SemiBold)
-                        Hint("Model: ${s.p.model} · estimated cost ${money(s.p.estCost)}")
-                        if (System.currentTimeMillis() - s.p.backup.modified > 3 * 3_600_000L) {
-                            Gap(4)
-                            Hint("Messages after ${whenText(s.p.backup.modified)} aren't in the backup yet.")
-                            OutlinedButton(onClick = { openWhatsAppBackup(ctx) }) { Text("Back up WhatsApp now") }
-                            TextButton(onClick = { attempt++ }) { Text("Re-read backup") }
+                item(key = "overview") {
+                    SectionCard(
+                        title = if (plan.messageCount == 0) "No new messages" else "${plan.messageCount} new messages",
+                        subtitle = "From ${whenText(plan.sinceMs)} to backup ${whenText(s.p.backup.modified)}",
+                        icon = if (plan.messageCount == 0) R.drawable.ic_info else R.drawable.ic_digests,
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (plan.toMeCount > 0) {
+                                StatusPill(
+                                    tone = StatusTone.Info,
+                                    label = "${plan.toMeCount} for you",
+                                    icon = R.drawable.ic_notifications,
+                                )
+                            }
+                            StatusPill(
+                                tone = StatusTone.Neutral,
+                                label = "Est. ${money(s.p.estCost)}",
+                            )
+                            StatusPill(
+                                tone = StatusTone.Neutral,
+                                label = s.p.model.substringAfter('/'),
+                            )
+                        }
+
+                        if (plan.messageCount == 0) {
+                            Hint("No messages matched this window in the selected chats. Check an older window or back up WhatsApp first.")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { activeJob = activeJob.copy(range = Range.LastHours(24)) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Check last 24 h") }
+                                OutlinedButton(
+                                    onClick = { activeJob = activeJob.copy(range = Range.LastHours(72)) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Check last 3 days") }
+                                OutlinedButton(
+                                    onClick = { openWhatsAppBackup(ctx) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Back up WhatsApp") }
+                            }
+                        } else if (System.currentTimeMillis() - s.p.backup.modified > 3 * 3_600_000L) {
+                            Hint("Messages sent after ${whenText(s.p.backup.modified)} aren't in this local backup yet.")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openWhatsAppBackup(ctx) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Back up WhatsApp") }
+                                TextButton(
+                                    onClick = { attempt++ },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Refresh") }
+                            }
                         }
                     }
                 }
-                items(plan.batches, key = { it.chat.id }) { b ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                        Text(b.chat.name, Modifier.weight(1f))
+
+                if (plan.batches.isNotEmpty()) {
+                    item(key = "chats-heading") {
+                        Text(
+                            text = "Chats in this run",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp).semantics { heading() },
+                        )
+                    }
+                    items(plan.batches, key = { it.chat.id }) { b ->
                         val me = b.messages.count { it.toMe }
-                        Hint("${b.messages.size}" + if (me > 0) " · $me for you" else "")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(b.chat.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                if (me > 0) {
+                                    StatusPill(tone = StatusTone.Info, label = "$me for you")
+                                }
+                                Hint("${b.messages.size} msgs")
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("Summary is still running") },
+            text = { Text("Leaving now won't display the result when it finishes.") },
+            confirmButton = {
+                TextButton(onClick = { confirmLeave = false; nav.pop() }) {
+                    Text("Leave", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                Button(onClick = { confirmLeave = false }) { Text("Keep waiting") }
+            },
+        )
+    }
 }
 
 @Composable
-private fun Busy(text: String) = Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-    CircularProgressIndicator(); Text(text, Modifier.padding(start = 16.dp))
+private fun ProgressStepCard(step: String, detail: String) {
+    SectionCard(title = step) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Hint(detail)
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResultScreen(nav: Nav, ranAt: Long) {
     val ctx = LocalContext.current
-    val runs by ctx.app.repo.runs.collectAsState()
-    val r = runs.firstOrNull { it.ranAt == ranAt } ?: run { Page("Result", nav) { item { Hint("This result was deleted.") } }; return }
+    val repo = ctx.app.repo
+    val runs by repo.runs.collectAsState()
+    val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    Page(r.jobName, nav, actions = {
-        TextButton(onClick = {
-            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, r.jobName + "\n\n" + Notifier.plainText(r.summary)), null))
-        }) { Text("Share") }
-        TextButton(onClick = { ctx.app.repo.deleteRun(r.ranAt); nav.pop() }) { Text("Delete") }
-    }) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Hint("${whenText(r.ranAt)} · messages from ${whenText(r.sinceMs)} to ${whenText(r.untilMs)}")
-                Hint("${r.chats.sumOf { it.messages }} messages in ${r.chats.count { it.messages > 0 }} chats · ${r.model} · ${money(r.costUsd)}")
-                val quiet = r.chats.filter { it.messages == 0 }
-                if (quiet.isNotEmpty()) Hint("No new messages: " + quiet.joinToString(", ") { it.name })
-            }
-        }
-        if (r.error != null) item { Section("Failed") { Text(r.error!!) } }
-        else markdownSections(r.summary).forEach { (title, lines) ->
+    val r = runs.firstOrNull { it.ranAt == ranAt } ?: run {
+        Page("Result", nav) {
             item {
-                Section(title) { lines.forEach { MdLine(it) } }
+                EmptyState(
+                    icon = R.drawable.ic_digests,
+                    title = "Result unavailable",
+                    body = "This summary was deleted from history.",
+                )
             }
         }
+        return
+    }
+
+    val plainSummary = remember(r.ranAt, r.summary) {
+        r.jobName + "\n\n" + Notifier.plainText(r.summary)
+    }
+
+    Page(
+        title = r.jobName,
+        nav = nav,
+        actions = {
+            if (r.error == null) {
+                IconButton(onClick = {
+                    val cm = ctx.getSystemService(ClipboardManager::class.java)
+                    cm.setPrimaryClip(ClipData.newPlainText(r.jobName, plainSummary))
+                    scope.launch { nav.snackbar.showSnackbar("Copied summary to clipboard") }
+                }) {
+                    AppIcon(R.drawable.ic_copy, contentDescription = "Copy summary")
+                }
+                IconButton(onClick = {
+                    ctx.startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, plainSummary),
+                            null,
+                        )
+                    )
+                }) {
+                    AppIcon(R.drawable.ic_share, contentDescription = "Share summary")
+                }
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    AppIcon(R.drawable.ic_more, contentDescription = "More actions")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Delete result", color = MaterialTheme.colorScheme.error) },
+                        onClick = { menuOpen = false; confirmDelete = true },
+                    )
+                }
+            }
+        },
+    ) {
+        item(key = "meta") {
+            val totalMsgs = r.chats.sumOf { it.messages }
+            val activeChats = r.chats.count { it.messages > 0 }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusPill(tone = StatusTone.Neutral, label = whenText(r.ranAt))
+                    StatusPill(tone = StatusTone.Neutral, label = "$totalMsgs msgs · $activeChats chats")
+                    StatusPill(tone = StatusTone.Neutral, label = money(r.costUsd))
+                }
+                ExpandableSection(
+                    title = "Run details",
+                    summary = "${r.model.substringAfter('/')} · ${whenText(r.sinceMs)} → ${whenText(r.untilMs)}",
+                    icon = R.drawable.ic_info,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Hint("Window: ${whenText(r.sinceMs)} to ${whenText(r.untilMs)}")
+                    Hint("Model: ${r.model}")
+                    if (r.inputTokens > 0 || r.outputTokens > 0) {
+                        Hint("Tokens: ${r.inputTokens} in · ${r.outputTokens} out · Cost: ${money(r.costUsd)}")
+                    }
+                }
+            }
+        }
+
+        if (r.error != null) {
+            item(key = "error") {
+                SectionCard(title = "Run failed", icon = R.drawable.ic_error) {
+                    InlineError(r.error!!)
+                }
+            }
+        } else {
+            val sections = markdownSections(r.summary)
+            sections.forEachIndexed { idx, (rawTitle, lines) ->
+                val isForYou = rawTitle == "For you"
+                item(key = "sec-$idx") {
+                    SelectionContainer {
+                        SectionCard(
+                            title = rawTitle,
+                            icon = if (isForYou) R.drawable.ic_notifications else null,
+                            containerColor = if (isForYou) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = if (isForYou) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        ) {
+                            if (rawTitle != null && !isForYou && isRtl(rawTitle)) {
+                                // SectionCard renders title above; bullets below align per line.
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                lines.forEach { MdLine(it) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val quiet = r.chats.filter { it.messages == 0 }
+            if (quiet.isNotEmpty()) {
+                item(key = "quiet") {
+                    ExpandableSection(
+                        title = "Quiet chats (${quiet.size})",
+                        summary = quiet.joinToString(", ") { it.name },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Hint("No new messages in: " + quiet.joinToString(", ") { it.name })
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this summary?") },
+            text = { Text("You can undo right after deleting.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val snapshot = r
+                    confirmDelete = false
+                    repo.deleteRun(snapshot.ranAt)
+                    nav.pop()
+                    scope.launch {
+                        val res = nav.snackbar.showSnackbar(
+                            message = "Deleted summary",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            repo.restoreRun(snapshot)
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 
 @Composable
 fun HistoryScreen(nav: Nav) {
-    val runs by LocalContext.current.app.repo.runs.collectAsState()
-    Page("History", nav) {
-        if (runs.isEmpty()) item { Hint("No results yet.") }
-        val total = runs.filter { it.ranAt > System.currentTimeMillis() - 30L * 86_400_000 }.sumOf { it.costUsd ?: 0.0 }
-        if (runs.isNotEmpty()) item { Hint("Last 30 days: ${money(total)}") }
-        items(runs, key = { it.ranAt }) { r -> RunRow(r) { nav.push(Screen.Result(r.ranAt)) } }
+    val repo = LocalContext.current.app.repo
+    val runs by repo.runs.collectAsState()
+    val focusManager = LocalFocusManager.current
+    var query by remember { mutableStateOf("") }
+    var jobFilter by remember { mutableStateOf<String?>(null) }
+
+    val thirtyDaysAgo = remember { System.currentTimeMillis() - 30L * 86_400_000 }
+    val monthlyTotal = runs.filter { it.ranAt > thirtyDaysAgo }.sumOf { it.costUsd ?: 0.0 }
+    val jobNames = remember(runs) { runs.map { it.jobName }.distinct() }
+
+    val filtered = remember(runs, query, jobFilter) {
+        val q = query.trim()
+        runs.filter { r ->
+            (jobFilter == null || r.jobName == jobFilter) &&
+                (q.isBlank() || r.jobName.contains(q, ignoreCase = true) || r.summary.contains(q, ignoreCase = true))
+        }
+    }
+
+    val grouped = remember(filtered) {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val yesterday = today.minusDays(1)
+        filtered.groupBy { r ->
+            when (Instant.ofEpochMilli(r.ranAt).atZone(zone).toLocalDate()) {
+                today -> "Today"
+                yesterday -> "Yesterday"
+                else -> "Earlier"
+            }
+        }
+    }
+
+    Page(title = "History", nav = nav) {
+        if (runs.isEmpty()) {
+            item(key = "empty") {
+                EmptyState(
+                    icon = R.drawable.ic_history,
+                    title = "No summaries yet",
+                    body = "Run any digest from the Digests tab and your summaries will appear here.",
+                    primaryLabel = "Go to Digests",
+                    onPrimary = { nav.switchTab(RootTab.Digests) },
+                )
+            }
+        } else {
+            item(key = "search-bar") {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search history") },
+                    placeholder = { Text("Digest name or summary text") },
+                    leadingIcon = { AppIcon(R.drawable.ic_search, null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                AppIcon(R.drawable.ic_close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                )
+            }
+
+            item(key = "spend-and-chips") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Hint("${filtered.size} result${if (filtered.size == 1) "" else "s"}")
+                        StatusPill(tone = StatusTone.Neutral, label = "30-day spend: ${money(monthlyTotal)}")
+                    }
+                    if (jobNames.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "all") {
+                                FilterChip(
+                                    selected = jobFilter == null,
+                                    onClick = { jobFilter = null },
+                                    label = { Text("All") },
+                                )
+                            }
+                            items(jobNames, key = { it }) { name ->
+                                FilterChip(
+                                    selected = jobFilter == name,
+                                    onClick = { jobFilter = if (jobFilter == name) null else name },
+                                    label = { Text(name) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item(key = "no-matches") {
+                    EmptyState(
+                        icon = R.drawable.ic_search,
+                        title = "No matching summaries",
+                        body = "Try another keyword or clear your active digest filter.",
+                        primaryLabel = "Clear filters",
+                        onPrimary = { query = ""; jobFilter = null },
+                    )
+                }
+            } else {
+                listOf("Today", "Yesterday", "Earlier").forEach { groupTitle ->
+                    val itemsInGroup = grouped[groupTitle].orEmpty()
+                    if (itemsInGroup.isNotEmpty()) {
+                        item(key = "hdr-$groupTitle") {
+                            Text(
+                                text = groupTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp).semantics { heading() },
+                            )
+                        }
+                        items(itemsInGroup, key = { it.ranAt }) { r ->
+                            RunRow(r) { nav.push(Screen.Result(r.ranAt)) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-// ---------- tiny markdown renderer for the summary format ----------
+// ---------- markdown renderer for the summary format ----------
 
 /** Splits "## Title" sections. Text before the first heading goes into an untitled section. */
 fun markdownSections(md: String): List<Pair<String?, List<String>>> {
     val out = mutableListOf<Pair<String?, MutableList<String>>>()
     for (line in md.lines()) {
         if (line.startsWith("## ") || line.startsWith("# ")) out += line.trimStart('#', ' ') to mutableListOf()
-        else if (line.isNotBlank()) { if (out.isEmpty()) out += null to mutableListOf(); out.last().second += line }
+        else if (line.isNotBlank()) {
+            if (out.isEmpty()) out += null to mutableListOf()
+            out.last().second += line
+        }
     }
-    return out.map { (t, l) -> (if (t == "For you") "🔔 For you" else t) to l }
+    return out
 }
 
 private fun isRtl(s: String): Boolean {
@@ -184,13 +615,23 @@ private fun isRtl(s: String): Boolean {
 
 @Composable
 private fun MdLine(line: String) {
+    val subheading = line.startsWith("### ")
     val bullet = Regex("^(\\s*)[-*•] (.*)").find(line)
-    val text = bullet?.groupValues?.get(2) ?: line
+    val text = when {
+        subheading -> line.removePrefix("### ").trim()
+        bullet != null -> bullet.groupValues[2]
+        else -> line
+    }
     val indent = (bullet?.groupValues?.get(1)?.length ?: 0) / 2
     CompositionLocalProvider(LocalLayoutDirection provides if (isRtl(text)) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Row(Modifier.fillMaxWidth().padding(start = (indent * 16).dp)) {
             if (bullet != null) Text("•", Modifier.width(16.dp), style = MaterialTheme.typography.bodyMedium)
-            Text(inline(text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = inline(text),
+                style = if (subheading) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                fontWeight = if (subheading) FontWeight.SemiBold else null,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -209,7 +650,9 @@ private fun inline(s: String): AnnotatedString = buildAnnotatedString {
                 withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(s.substring(i + 1, end)) }
                 i = end + 1
             }
-            else -> { append(s[i]); i++ }
+            else -> {
+                append(s[i]); i++
+            }
         }
     }
 }
