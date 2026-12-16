@@ -397,17 +397,18 @@ fun ResultScreen(nav: Nav, ranAt: Long) {
                 val isForYou = rawTitle == "For you"
                 item(key = "sec-$idx") {
                     SelectionContainer {
-                        SectionCard(
-                            title = rawTitle,
-                            icon = if (isForYou) R.drawable.ic_notifications else null,
-                            containerColor = if (isForYou) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = if (isForYou) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides if (rawTitle != null && !isForYou && isRtl(rawTitle)) LayoutDirection.Rtl else LayoutDirection.Ltr
                         ) {
-                            if (rawTitle != null && !isForYou && isRtl(rawTitle)) {
-                                // SectionCard renders title above; bullets below align per line.
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                lines.forEach { MdLine(it) }
+                            SectionCard(
+                                title = rawTitle,
+                                icon = if (isForYou) R.drawable.ic_notifications else null,
+                                containerColor = if (isForYou) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = if (isForYou) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    lines.forEach { MdLine(it) }
+                                }
                             }
                         }
                     }

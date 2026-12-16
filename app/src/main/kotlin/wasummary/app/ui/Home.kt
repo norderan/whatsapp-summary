@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -421,7 +422,7 @@ private fun BackupFreshnessStrip(
                 } else {
                     TextButton(onClick = { openWhatsAppBackup(ctx) }) { Text("Back up") }
                 }
-                IconButton(onClick = onRefresh, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onRefresh) {
                     AppIcon(R.drawable.ic_refresh, contentDescription = "Refresh backup status", modifier = Modifier.size(18.dp))
                 }
             }
@@ -559,7 +560,7 @@ private fun DigestCard(
                 }
                 FilledTonalButton(
                     onClick = onRun,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Run ${job.name}" },
                 ) {
                     AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
                     Text("Run", Modifier.padding(start = 6.dp))
