@@ -18,7 +18,13 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wasummary.Job
 import wasummary.JobRunner
@@ -28,6 +34,7 @@ import wasummary.RunResult
 import wasummary.Schedule
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.UUID
 
 class App : Application() {
     lateinit var repo: Repo
@@ -54,6 +61,53 @@ val Context.app get() = applicationContext as App
 class Runner(private val context: Context, private val repo: Repo, private val backup: Backup) {
 
     class Prepared(val plan: JobRunner.Plan, val backup: Backup.Info, val model: String, val estCost: Double?)
+
+    data class ActiveRun(
+        val id: String,
+        val jobId: String,
+        val jobName: String,
+        val messageCount: Int,
+        val model: String,
+        val phase: Phase,
+    ) {
+        sealed interface Phase {
+            data object Running : Phase
+            data class Done(val ranAt: Long) : Phase
+            data class Failed(val message: String) : Phase
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _activeRuns = MutableStateFlow<List<ActiveRun>>(emptyList())
+    val activeRuns: StateFlow<List<ActiveRun>> = _activeRuns
+
+    fun startRun(p: Prepared) {
+        val runId = UUID.randomUUID().toString()
+        val label = p.plan.job.name.ifBlank { "Quick summary" }
+        val entry = ActiveRun(
+            id = runId,
+            jobId = p.plan.job.id,
+            jobName = label,
+            messageCount = p.plan.messageCount,
+            model = p.model,
+            phase = ActiveRun.Phase.Running,
+        )
+        _activeRuns.update { list -> list.filterNot { it.jobId == p.plan.job.id && it.phase !is ActiveRun.Phase.Running } + entry }
+        scope.launch {
+            try {
+                val r = execute(p)
+                val nextPhase = if (r.error != null) ActiveRun.Phase.Failed(r.error!!) else ActiveRun.Phase.Done(r.ranAt)
+                _activeRuns.update { list -> list.map { if (it.id == runId) it.copy(phase = nextPhase) else it } }
+            } catch (e: Exception) {
+                val msg = e.message ?: e.toString()
+                _activeRuns.update { list -> list.map { if (it.id == runId) it.copy(phase = ActiveRun.Phase.Failed(msg)) else it } }
+            }
+        }
+    }
+
+    fun dismissActiveRun(id: String) {
+        _activeRuns.update { list -> list.filterNot { it.id == id } }
+    }
 
     suspend fun prepare(job: Job): Prepared = withContext(Dispatchers.IO) {
         val (store, info) = backup.open()

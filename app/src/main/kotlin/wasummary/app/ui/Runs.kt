@@ -3,7 +3,8 @@ package wasummary.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,22 +13,30 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -35,6 +44,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +67,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -66,39 +77,32 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import wasummary.Job
 import wasummary.Range
+import wasummary.SummaryStyle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-private sealed interface RunState {
-    data object Preparing : RunState
-    data class Ready(val p: Runner.Prepared) : RunState
-    data class Running(val p: Runner.Prepared) : RunState
-    data class Failed(val message: String) : RunState
+private sealed interface RunSheetState {
+    data object Preparing : RunSheetState
+    data class Ready(val p: Runner.Prepared) : RunSheetState
+    data class Failed(val message: String) : RunSheetState
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun RunScreen(nav: Nav, job: Job) {
+fun RunPreviewSheet(nav: Nav, job: Job) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeJob by remember(job) { mutableStateOf(job) }
-    var state by remember { mutableStateOf<RunState>(RunState.Preparing) }
+    var state by remember { mutableStateOf<RunSheetState>(RunSheetState.Preparing) }
     var attempt by remember { mutableStateOf(0) }
-    var confirmLeave by remember { mutableStateOf(false) }
-
-    val isRunning = state is RunState.Running
-    fun handleBack() {
-        if (isRunning) confirmLeave = true else nav.pop()
-    }
-    BackHandler(enabled = isRunning) { handleBack() }
 
     LaunchedEffect(activeJob, attempt) {
-        state = RunState.Preparing
+        state = RunSheetState.Preparing
         state = try {
-            RunState.Ready(ctx.app.runner.prepare(activeJob))
+            RunSheetState.Ready(ctx.app.runner.prepare(activeJob))
         } catch (e: Exception) {
-            RunState.Failed(e.message ?: e.toString())
+            RunSheetState.Failed(e.message ?: e.toString())
         }
     }
 
@@ -109,80 +113,90 @@ fun RunScreen(nav: Nav, job: Job) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (first) {
                 first = false
-            } else if (state is RunState.Ready || state is RunState.Failed) {
+            } else if (state is RunSheetState.Ready || state is RunSheetState.Failed) {
                 attempt++
             }
         }
     }
 
-    fun go(p: Runner.Prepared) {
-        state = RunState.Running(p)
-        scope.launch {
-            try {
-                val r = ctx.app.runner.execute(p)
-                nav.replace(Screen.Result(r.ranAt))
-            } catch (e: Exception) {
-                state = RunState.Failed(e.message ?: e.toString())
+    ModalBottomSheet(
+        onDismissRequest = { nav.closeRunSheet() },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = activeJob.name.ifBlank { "Quick summary" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                StatusPill(
+                    tone = StatusTone.Neutral,
+                    label = if (activeJob.style == SummaryStyle.GENERAL) "General" else "Per chat",
+                )
+                IconButton(onClick = { nav.closeRunSheet() }) {
+                    AppIcon(R.drawable.ic_close, contentDescription = "Close")
+                }
             }
-        }
-    }
 
-    Page(
-        title = activeJob.name.ifBlank { "Quick summary" },
-        nav = nav,
-        onBack = ::handleBack,
-        bottom = {
             when (val s = state) {
-                is RunState.Ready -> if (s.p.plan.messageCount > 0) {
-                    Button(
-                        onClick = { go(s.p) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                RunSheetState.Preparing -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
-                        Text("Summarize · ~${money(s.p.estCost)}", Modifier.padding(start = 8.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Reading WhatsApp backup…", fontWeight = FontWeight.Medium)
+                            Hint("Checking new messages and estimating cost.")
+                        }
                     }
                 }
-                is RunState.Failed -> Button(
-                    onClick = { attempt++ },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Try again") }
-                else -> {}
-            }
-        },
-    ) {
-        when (val s = state) {
-            RunState.Preparing -> item(key = "preparing") {
-                ProgressStepCard(
-                    step = "Step 1 of 2 · Reading backup",
-                    detail = "Decrypting your local WhatsApp backup and collecting new messages…",
-                )
-            }
-            is RunState.Running -> item(key = "running") {
-                ProgressStepCard(
-                    step = "Step 2 of 2 · Generating summary",
-                    detail = "Summarizing ${s.p.plan.messageCount} messages with ${s.p.model}…",
-                )
-            }
-            is RunState.Failed -> item(key = "failed") {
-                SectionCard(title = "Couldn't prepare summary", icon = R.drawable.ic_error) {
+                is RunSheetState.Failed -> {
                     InlineError(s.message)
-                    OutlinedButton(
-                        onClick = { nav.switchTab(RootTab.Settings) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Open Settings") }
-                }
-            }
-            is RunState.Ready -> {
-                val plan = s.p.plan
-                item(key = "overview") {
-                    SectionCard(
-                        title = if (plan.messageCount == 0) "No new messages" else "${plan.messageCount} new messages",
-                        subtitle = "From ${whenText(plan.sinceMs)} to backup ${whenText(s.p.backup.modified)}",
-                        icon = if (plan.messageCount == 0) R.drawable.ic_info else R.drawable.ic_digests,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        OutlinedButton(
+                            onClick = {
+                                nav.closeRunSheet()
+                                nav.switchTab(RootTab.Settings)
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) { Text("Settings") }
+                        Button(
+                            onClick = { attempt++ },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) { Text("Try again") }
+                    }
+                }
+                is RunSheetState.Ready -> {
+                    val plan = s.p.plan
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (plan.messageCount == 0) "No new messages" else "${plan.messageCount} new messages",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Hint("From ${whenText(plan.sinceMs)} to backup ${whenText(s.p.backup.modified)}")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (plan.toMeCount > 0) {
                                 StatusPill(
@@ -191,107 +205,217 @@ fun RunScreen(nav: Nav, job: Job) {
                                     icon = R.drawable.ic_notifications,
                                 )
                             }
-                            StatusPill(
-                                tone = StatusTone.Neutral,
-                                label = "Est. ${money(s.p.estCost)}",
-                            )
-                            StatusPill(
-                                tone = StatusTone.Neutral,
-                                label = s.p.model.substringAfter('/'),
-                            )
-                        }
-
-                        if (plan.messageCount == 0) {
-                            Hint("No messages matched this window in the selected chats. Check an older window or back up WhatsApp first.")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { activeJob = activeJob.copy(range = Range.LastHours(24)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Check last 24 h") }
-                                OutlinedButton(
-                                    onClick = { activeJob = activeJob.copy(range = Range.LastHours(72)) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Check last 3 days") }
-                                OutlinedButton(
-                                    onClick = { openWhatsAppBackup(ctx) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Back up WhatsApp") }
-                            }
-                        } else if (System.currentTimeMillis() - s.p.backup.modified > 3 * 3_600_000L) {
-                            Hint("Messages sent after ${whenText(s.p.backup.modified)} aren't in this local backup yet.")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { openWhatsAppBackup(ctx) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Back up WhatsApp") }
-                                TextButton(
-                                    onClick = { attempt++ },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Refresh") }
-                            }
+                            StatusPill(tone = StatusTone.Neutral, label = "Est. ${money(s.p.estCost)}")
+                            StatusPill(tone = StatusTone.Neutral, label = s.p.model.substringAfter('/'))
                         }
                     }
-                }
 
-                if (plan.batches.isNotEmpty()) {
-                    item(key = "chats-heading") {
-                        Text(
-                            text = "Chats in this run",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp).semantics { heading() },
-                        )
-                    }
-                    items(plan.batches, key = { it.chat.id }) { b ->
-                        val me = b.messages.count { it.toMe }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    if (plan.messageCount == 0) {
+                        Hint("No messages matched this window in the selected chats. Check an older window or back up WhatsApp first.")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            OutlinedButton(
+                                onClick = { activeJob = activeJob.copy(range = Range.LastHours(24)) },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) { Text("Last 24 h") }
+                            OutlinedButton(
+                                onClick = { activeJob = activeJob.copy(range = Range.LastHours(72)) },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) { Text("Last 3 days") }
+                            OutlinedButton(
+                                onClick = { openWhatsAppBackup(ctx) },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) { Text("Back up WhatsApp") }
+                        }
+                    } else {
+                        if (System.currentTimeMillis() - s.p.backup.modified > 3 * 3_600_000L) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(b.chat.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                                if (me > 0) {
-                                    StatusPill(tone = StatusTone.Info, label = "$me for you")
-                                }
-                                Hint("${b.messages.size} msgs")
+                                Text(
+                                    text = "Backup from ${whenText(s.p.backup.modified)}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { openWhatsAppBackup(ctx) }) { Text("Back up") }
+                                TextButton(onClick = { attempt++ }) { Text("Refresh") }
                             }
+                        }
+
+                        val activeBatches = plan.batches.filter { it.messages.isNotEmpty() }
+                        if (activeBatches.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 160.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                activeBatches.forEach { b ->
+                                    val me = b.messages.count { it.toMe }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = b.chat.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (me > 0) {
+                                            StatusPill(tone = StatusTone.Info, label = "$me for you")
+                                        }
+                                        Hint("${b.messages.size} msgs")
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                ctx.app.runner.startRun(s.p)
+                                nav.closeRunSheet()
+                                if (nav.top is Screen.Edit) nav.home()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
+                            Text("Summarize · ~${money(s.p.estCost)}", Modifier.padding(start = 8.dp))
                         }
                     }
                 }
             }
         }
     }
-
-    if (confirmLeave) {
-        AlertDialog(
-            onDismissRequest = { confirmLeave = false },
-            title = { Text("Summary is still running") },
-            text = { Text("Leaving now won't display the result when it finishes.") },
-            confirmButton = {
-                TextButton(onClick = { confirmLeave = false; nav.pop() }) {
-                    Text("Leave", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                Button(onClick = { confirmLeave = false }) { Text("Keep waiting") }
-            },
-        )
-    }
 }
 
 @Composable
-private fun ProgressStepCard(step: String, detail: String) {
-    SectionCard(title = step) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Hint(detail)
+fun ActiveRunsBar(nav: Nav, addNavBarPadding: Boolean) {
+    val ctx = LocalContext.current
+    val runner = ctx.app.runner
+    val runs by runner.activeRuns.collectAsState()
+
+    AnimatedVisibility(visible = runs.isNotEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (addNavBarPadding) Modifier.navigationBarsPadding() else Modifier)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            runs.forEach { run ->
+                val (containerColor, contentColor) = when (run.phase) {
+                    Runner.ActiveRun.Phase.Running ->
+                        MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                    is Runner.ActiveRun.Phase.Done ->
+                        MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                    is Runner.ActiveRun.Phase.Failed ->
+                        MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (run.phase is Runner.ActiveRun.Phase.Done) {
+                                Modifier.clickable {
+                                    runner.dismissActiveRun(run.id)
+                                    nav.push(Screen.Result(run.phase.ranAt))
+                                }
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    shape = RoundedCornerShape(14.dp),
+                    color = containerColor,
+                    contentColor = contentColor,
+                    tonalElevation = 2.dp,
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            when (run.phase) {
+                                Runner.ActiveRun.Phase.Running -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = contentColor,
+                                    )
+                                }
+                                is Runner.ActiveRun.Phase.Done -> {
+                                    AppIcon(R.drawable.ic_check_circle, contentDescription = "Done", modifier = Modifier.size(18.dp), tint = contentColor)
+                                }
+                                is Runner.ActiveRun.Phase.Failed -> {
+                                    AppIcon(R.drawable.ic_error, contentDescription = "Failed", modifier = Modifier.size(18.dp), tint = contentColor)
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = when (run.phase) {
+                                        Runner.ActiveRun.Phase.Running -> "Summarizing ${run.jobName}…"
+                                        is Runner.ActiveRun.Phase.Done -> "${run.jobName} ready"
+                                        is Runner.ActiveRun.Phase.Failed -> "${run.jobName} failed"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = when (val ph = run.phase) {
+                                        Runner.ActiveRun.Phase.Running -> "${run.messageCount} msgs · ${run.model.substringAfter('/')}"
+                                        is Runner.ActiveRun.Phase.Done -> "Tap View to read summary"
+                                        is Runner.ActiveRun.Phase.Failed -> ph.message
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = contentColor.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            when (val ph = run.phase) {
+                                Runner.ActiveRun.Phase.Running -> {}
+                                is Runner.ActiveRun.Phase.Done -> {
+                                    TextButton(onClick = {
+                                        runner.dismissActiveRun(run.id)
+                                        nav.push(Screen.Result(ph.ranAt))
+                                    }) { Text("View", color = contentColor) }
+                                    IconButton(onClick = { runner.dismissActiveRun(run.id) }, modifier = Modifier.size(32.dp)) {
+                                        AppIcon(R.drawable.ic_close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp), tint = contentColor)
+                                    }
+                                }
+                                is Runner.ActiveRun.Phase.Failed -> {
+                                    IconButton(onClick = { runner.dismissActiveRun(run.id) }, modifier = Modifier.size(32.dp)) {
+                                        AppIcon(R.drawable.ic_close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp), tint = contentColor)
+                                    }
+                                }
+                            }
+                        }
+                        if (run.phase is Runner.ActiveRun.Phase.Running) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = contentColor,
+                                trackColor = contentColor.copy(alpha = 0.2f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

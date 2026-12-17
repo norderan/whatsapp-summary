@@ -6,6 +6,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** How a digest organizes its summary output across the chosen chats. */
+@Serializable
+enum class SummaryStyle {
+    @SerialName("per_chat") PER_CHAT,
+    @SerialName("general") GENERAL,
+}
+
 /** A saved (or one-off) summary job: which chats, how far back, when, and how to summarize. */
 @Serializable
 data class Job(
@@ -19,6 +26,7 @@ data class Job(
     val notify: Boolean = true,
     /** For [Range.SinceLastRun]: time of the newest message covered by the last successful run. */
     val coveredUntil: Long? = null,
+    val style: SummaryStyle = SummaryStyle.PER_CHAT,
 )
 
 /** Chat id plus the name at the time it was picked, so the job list reads well without opening a backup. */
@@ -68,7 +76,10 @@ class JobRunner(private val store: MsgStore, private val zone: ZoneId = ZoneId.s
         val toMeCount get() = batches.sumOf { b -> b.messages.count { it.toMe } }
         /** Rough token count: measured ~2 characters per token on Hebrew chats. */
         val estInputTokens get() = (transcript.length + SYSTEM_PROMPT_CHARS) / 2L
-        val estOutputTokens get() = if (messageCount == 0) 0L else 250L + 200L * batches.count { it.messages.isNotEmpty() }
+        val estOutputTokens get() = if (messageCount == 0) 0L else when (job.style) {
+            SummaryStyle.PER_CHAT -> 250L + 200L * batches.count { it.messages.isNotEmpty() }
+            SummaryStyle.GENERAL -> 350L + 60L * batches.count { it.messages.isNotEmpty() }
+        }
         fun estCost(m: OpenRouter.ModelInfo) = estInputTokens * m.inputPrice + estOutputTokens * m.outputPrice
     }
 
@@ -91,7 +102,7 @@ class JobRunner(private val store: MsgStore, private val zone: ZoneId = ZoneId.s
         )
         if (plan.messageCount == 0) return result("No new messages.")
         return try {
-            val c = llm.generate(systemPrompt(plan.job.instructions), plan.transcript)
+            val c = llm.generate(systemPrompt(plan.job.instructions, plan.job.style), plan.transcript)
             result(c.text, c)
         } catch (e: Exception) {
             result("", error = e.message ?: e.toString())
@@ -121,33 +132,61 @@ class JobRunner(private val store: MsgStore, private val zone: ZoneId = ZoneId.s
     companion object {
         private const val SYSTEM_PROMPT_CHARS = 2000
 
-        fun systemPrompt(instructions: String): String = buildString {
-            append(
-                """
-                You summarize WhatsApp chats for one person, who appears as "Me".
-                You get the new messages since their last summary, grouped by chat ("===== CHAT: <name> ... =====").
-                Lines marked ⟪TO ME⟫ mention Me directly or reply to one of my messages.
+        fun systemPrompt(instructions: String, style: SummaryStyle = SummaryStyle.PER_CHAT): String = buildString {
+            when (style) {
+                SummaryStyle.PER_CHAT -> append(
+                    """
+                    You summarize WhatsApp chats for one person, who appears as "Me".
+                    You get the new messages since their last summary, grouped by chat ("===== CHAT: <name> ... =====").
+                    Lines marked ⟪TO ME⟫ mention Me directly or reply to one of my messages.
 
-                Output markdown in exactly this shape:
-                ## For you
-                (Only if there are ⟪TO ME⟫ lines: one bullet each — who, which chat, what they want, and whether
-                someone already answered. Leave this section out entirely if there are none.)
+                    Output markdown in exactly this shape:
+                    ## For you
+                    (Only if there are ⟪TO ME⟫ lines: one bullet each — who, which chat, what they want, and whether
+                    someone already answered. Leave this section out entirely if there are none.)
 
-                ## <chat name exactly as given>
-                - 1–6 short bullets with what actually happened: topics, answers, decisions, news. Merge related messages.
-                - Then, only if any: "**Needs attention:**" followed by bullets for questions or requests to everyone,
-                  deadlines, dates and times of events, exams, payments, and links or files that look important.
-                (One section per chat, in the order given. Skip chats where nothing worth reading happened, or
-                write a single bullet saying so.)
+                    ## <chat name exactly as given>
+                    - 1–6 short bullets with what actually happened: topics, answers, decisions, news. Merge related messages.
+                    - Then, only if any: "**Needs attention:**" followed by bullets for questions or requests to everyone,
+                      deadlines, dates and times of events, exams, payments, and links or files that look important.
+                    (One section per chat, in the order given. Skip chats where nothing worth reading happened, or
+                    write a single bullet saying so.)
 
-                Rules:
-                - Write each chat's section in that chat's main language, unless the extra instructions say otherwise.
-                - Be concise. Skip greetings, thanks, jokes, stickers and small talk unless that is all there is.
-                - Keep concrete details: names, dates, times, numbers, places, course numbers.
-                - Say who said something when it matters (a lecturer, an admin, someone asking Me directly).
-                - Don't invent anything. Media without text is only a label like [photo]; don't guess its content.
-                """.trimIndent()
-            )
+                    Rules:
+                    - Write each chat's section in that chat's main language, unless the extra instructions say otherwise.
+                    - Be concise. Skip greetings, thanks, jokes, stickers and small talk unless that is all there is.
+                    - Keep concrete details: names, dates, times, numbers, places, course numbers.
+                    - Say who said something when it matters (a lecturer, an admin, someone asking Me directly).
+                    - Don't invent anything. Media without text is only a label like [photo]; don't guess its content.
+                    """.trimIndent()
+                )
+                SummaryStyle.GENERAL -> append(
+                    """
+                    You summarize WhatsApp chats for one person, who appears as "Me".
+                    You get the new messages since their last summary, grouped by chat ("===== CHAT: <name> ... =====").
+                    Lines marked ⟪TO ME⟫ mention Me directly or reply to one of my messages.
+
+                    Output markdown in exactly this shape:
+                    ## For you
+                    (Only if there are ⟪TO ME⟫ lines: one bullet each — who, which chat, what they want, and whether
+                    someone already answered. Leave this section out entirely if there are none.)
+
+                    ## Summary
+                    - One combined overview across all chats — do NOT split into separate sections per chat.
+                    - 3–10 short bullets covering the main topics, answers, decisions, and news across all chats. Merge related messages and mention the chat name in parentheses only when helpful for context.
+                    - Then, only if any: "**Needs attention:**" followed by bullets for questions or requests to everyone,
+                      deadlines, dates and times of events, exams, payments, and links or files that look important.
+                    (If nothing worth reading happened across all chats, write a single bullet saying so.)
+
+                    Rules:
+                    - Write the summary in the main language used across the chats, unless the extra instructions say otherwise.
+                    - Be concise. Skip greetings, thanks, jokes, stickers and small talk unless that is all there is.
+                    - Keep concrete details: names, dates, times, numbers, places, course numbers.
+                    - Say who said something when it matters (a lecturer, an admin, someone asking Me directly).
+                    - Don't invent anything. Media without text is only a label like [photo]; don't guess its content.
+                    """.trimIndent()
+                )
+            }
             if (instructions.isNotBlank()) {
                 append("\n\nExtra instructions from Me (they override the rules above):\n").append(instructions.trim())
             }

@@ -64,6 +64,7 @@ import wasummary.Chat
 import wasummary.JobChat
 import wasummary.Range
 import wasummary.Schedule
+import wasummary.SummaryStyle
 
 private val windows = listOf(6 to "6 h", 12 to "12 h", 24 to "24 h", 72 to "3 days", 168 to "7 days")
 
@@ -121,7 +122,7 @@ fun EditJobScreen(nav: Nav, s: Screen.Edit) {
             return false
         }
         if (!s.oneOff && current.schedule?.days?.isEmpty() == true) {
-            scope.launch { listState.animateScrollToItem(3) }
+            scope.launch { listState.animateScrollToItem(4) }
             return false
         }
         val named = if (current.name.isBlank()) {
@@ -169,13 +170,13 @@ fun EditJobScreen(nav: Nav, s: Screen.Edit) {
                 Button(
                     onClick = {
                         submitted = true
-                        if (job.chats.isNotEmpty()) nav.push(Screen.Run(job))
+                        if (job.chats.isNotEmpty()) nav.openRunSheet(job)
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text("Run now") }
             } else {
                 OutlinedButton(
-                    onClick = { if (validateAndSave()) nav.push(Screen.Run(nav.draft!!)) },
+                    onClick = { if (validateAndSave()) nav.openRunSheet(nav.draft!!) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text("Save & run") }
                 Button(
@@ -242,6 +243,46 @@ fun EditJobScreen(nav: Nav, s: Screen.Edit) {
                 }
                 if (chatsInvalid) {
                     InlineError("Choose at least one chat to summarize.")
+                }
+            }
+        }
+
+        item(key = "style") {
+            SectionCard(title = "Summary format", icon = R.drawable.ic_digests) {
+                val perChat = job.style == SummaryStyle.PER_CHAT
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .selectable(selected = perChat, role = Role.RadioButton) {
+                            update { it.copy(style = SummaryStyle.PER_CHAT) }
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RadioButton(selected = perChat, onClick = null)
+                    Column {
+                        Text("Per chat", fontWeight = FontWeight.Medium)
+                        Hint("Separate summary section for each chat.")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .selectable(selected = !perChat, role = Role.RadioButton) {
+                            update { it.copy(style = SummaryStyle.GENERAL) }
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RadioButton(selected = !perChat, onClick = null)
+                    Column {
+                        Text("One general summary", fontWeight = FontWeight.Medium)
+                        Hint("Combine all selected chats into a single overview.")
+                    }
                 }
             }
         }
@@ -383,7 +424,13 @@ fun EditJobScreen(nav: Nav, s: Screen.Edit) {
                 initiallyExpanded = hasCustom,
             ) {
                 Text("Custom instructions (optional)", fontWeight = FontWeight.Medium)
-                Hint("Leave blank for the default: each chat in its own language, with a “For you” section for mentions and replies.")
+                Hint(
+                    if (job.style == SummaryStyle.GENERAL) {
+                        "Leave blank for the default: one combined summary across all chats, with a “For you” section for mentions and replies."
+                    } else {
+                        "Leave blank for the default: each chat in its own language, with a “For you” section for mentions and replies."
+                    }
+                )
                 OutlinedTextField(
                     value = job.instructions,
                     onValueChange = { v -> update { it.copy(instructions = v) } },

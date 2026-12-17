@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -55,6 +56,7 @@ import wasummary.Range
 import wasummary.ReleaseManifest
 import wasummary.RunResult
 import wasummary.Schedule
+import wasummary.SummaryStyle
 import java.util.UUID
 
 @Composable
@@ -63,6 +65,7 @@ fun DigestsScreen(nav: Nav) {
     val repo = ctx.app.repo
     val jobs by repo.jobs.collectAsState()
     val runs by repo.runs.collectAsState()
+    val activeRuns by ctx.app.runner.activeRuns.collectAsState()
     val settings by repo.settingsVersion.collectAsState()
 
     var backupInfo by remember { mutableStateOf<Backup.Info?>(null) }
@@ -227,10 +230,12 @@ fun DigestsScreen(nav: Nav) {
                 }
                 items(jobs, key = { it.id }) { job ->
                     val last = runs.firstOrNull { it.jobId == job.id }
+                    val isRunning = activeRuns.any { it.jobId == job.id && it.phase is Runner.ActiveRun.Phase.Running }
                     DigestCard(
                         job = job,
                         last = last,
-                        onRun = { nav.push(Screen.Run(job)) },
+                        isRunning = isRunning,
+                        onRun = { nav.openRunSheet(job) },
                         onEdit = { nav.startEdit(job, isNew = false, oneOff = false) },
                         onOpenLast = last?.let { r -> { nav.push(Screen.Result(r.ranAt)) } },
                         onDuplicate = {
@@ -462,6 +467,7 @@ fun openWhatsAppBackup(ctx: Context) {
 private fun DigestCard(
     job: Job,
     last: RunResult?,
+    isRunning: Boolean,
     onRun: () -> Unit,
     onEdit: () -> Unit,
     onOpenLast: (() -> Unit)?,
@@ -490,7 +496,12 @@ private fun DigestCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Hint(
-                        "${scheduleText(job.schedule)} · ${job.chats.size} chat${if (job.chats.size == 1) "" else "s"} · ${rangeText(job.range)}"
+                        buildString {
+                            append(scheduleText(job.schedule))
+                            append(" · ${job.chats.size} chat${if (job.chats.size == 1) "" else "s"}")
+                            append(" · ${rangeText(job.range)}")
+                            if (job.style == SummaryStyle.GENERAL) append(" · General")
+                        }
                     )
                 }
                 Box {
@@ -560,10 +571,18 @@ private fun DigestCard(
                 }
                 FilledTonalButton(
                     onClick = onRun,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Run ${job.name}" },
+                    enabled = !isRunning,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        contentDescription = if (isRunning) "${job.name} is running" else "Run ${job.name}"
+                    },
                 ) {
-                    AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
-                    Text("Run", Modifier.padding(start = 6.dp))
+                    if (isRunning) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Running", Modifier.padding(start = 6.dp))
+                    } else {
+                        AppIcon(R.drawable.ic_play, null, Modifier.size(18.dp))
+                        Text("Run", Modifier.padding(start = 6.dp))
+                    }
                 }
             }
         }

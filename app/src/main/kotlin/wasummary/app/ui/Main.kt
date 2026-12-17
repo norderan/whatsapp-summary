@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -71,7 +72,6 @@ enum class RootTab(val label: String, @DrawableRes val icon: Int) {
 sealed interface Screen {
     data class Edit(val isNew: Boolean, val oneOff: Boolean) : Screen
     data object PickChats : Screen
-    data class Run(val job: Job) : Screen
     data class Result(val ranAt: Long) : Screen
     data class Models(val forJob: Boolean) : Screen
 }
@@ -83,10 +83,19 @@ class Nav {
     var navDirection by mutableStateOf(0) // +1 push, -1 pop, 0 tab/replace
     var draft by mutableStateOf<Job?>(null)
     var draftOriginal by mutableStateOf<Job?>(null)
+    var runSheetJob by mutableStateOf<Job?>(null)
     val snackbar = SnackbarHostState()
 
     val isRoot get() = stack.isEmpty()
     val top get() = stack.lastOrNull()
+
+    fun openRunSheet(job: Job) {
+        runSheetJob = job
+    }
+
+    fun closeRunSheet() {
+        runSheetJob = null
+    }
 
     fun startEdit(job: Job, isNew: Boolean, oneOff: Boolean) {
         draft = job
@@ -139,7 +148,6 @@ class Nav {
                 else -> "Edit digest"
             }
             Screen.PickChats -> "Choose chats"
-            is Screen.Run -> prev.job.name.ifBlank { "Quick summary" }
             is Screen.Result -> "Result"
             is Screen.Models -> "Choose model"
         }
@@ -220,11 +228,14 @@ fun Root(nav: Nav) {
             is ViewKey.Detail -> when (val s = key.screen) {
                 is Screen.Edit -> EditJobScreen(nav, s)
                 Screen.PickChats -> ChatPickerScreen(nav)
-                is Screen.Run -> RunScreen(nav, s.job)
                 is Screen.Result -> ResultScreen(nav, s.ranAt)
                 is Screen.Models -> ModelPickerScreen(nav, s.forJob)
             }
         }
+    }
+
+    nav.runSheetJob?.let { job ->
+        RunPreviewSheet(nav = nav, job = job)
     }
 }
 
@@ -272,26 +283,29 @@ fun Page(
         snackbarHost = { SnackbarHost(nav.snackbar) },
         floatingActionButton = floatingActionButton,
         bottomBar = {
-            when {
-                bottom != null -> Surface(tonalElevation = 3.dp) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .imePadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        content = bottom,
-                    )
-                }
-                showBottomNav -> NavigationBar {
-                    RootTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = nav.tab == tab,
-                            onClick = { if (nav.tab != tab) nav.switchTab(tab) },
-                            icon = { AppIcon(tab.icon, contentDescription = null) },
-                            label = { Text(tab.label) },
+            Column {
+                ActiveRunsBar(nav = nav, addNavBarPadding = bottom == null && !showBottomNav)
+                when {
+                    bottom != null -> Surface(tonalElevation = 3.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .imePadding()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            content = bottom,
                         )
+                    }
+                    showBottomNav -> NavigationBar {
+                        RootTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = nav.tab == tab,
+                                onClick = { if (nav.tab != tab) nav.switchTab(tab) },
+                                icon = { AppIcon(tab.icon, contentDescription = null) },
+                                label = { Text(tab.label) },
+                            )
+                        }
                     }
                 }
             }
